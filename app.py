@@ -468,7 +468,46 @@ def keywords_collection():
 _CASE_SENSITIVE_CHARS = set("AaSsHhXxDdTt")
 
 
+# Unicode Egyptological transliteration -> the MdC letters stored in the DB.
+# Precomposed letters; decomposed ones (h + U+0331 etc.) go through _COMBINED.
+_UNICODE_TRANSLIT = {
+    "ꜣ": "A", "Ꜣ": "A", "ꜥ": "a", "Ꜥ": "a", "ʿ": "a", "ˁ": "a",
+    "ꞽ": "i", "Ꞽ": "i", "ỉ": "i", "Ỉ": "i", "ı": "i",
+    "ḥ": "H", "Ḥ": "H", "ḫ": "x", "Ḫ": "x", "ẖ": "X",
+    "š": "S", "Š": "S", "ṯ": "T", "Ṯ": "T", "ḏ": "D", "Ḏ": "D",
+    "ḳ": "q", "Ḳ": "q", "ś": "s", "Ś": "s", "=": ".", "ʾ": "",
+}
+# (base letter, combining mark) for letters typed as two code points
+_COMBINED = {
+    ("h", "̣"): "H", ("h", "̮"): "x", ("h", "̱"): "X",
+    ("s", "̌"): "S", ("t", "̱"): "T", ("d", "̱"): "D",
+    ("k", "̣"): "q", ("s", "́"): "s",
+}
+
+
+def unicode_to_mdc(query: str) -> str:
+    """'nfr', 'ḥtp', 'ꞽꜣw' -> 'nfr', 'Htp', 'iAw'. Plain ASCII input is MdC
+    already and is returned unchanged, since there a capital letter is a
+    different consonant (H = ḥ). In Unicode input capitals are just capitals."""
+    if query.isascii():
+        return query
+    out = []
+    for ch in unicodedata.normalize("NFC", query):
+        if ch in _UNICODE_TRANSLIT:
+            out.append(_UNICODE_TRANSLIT[ch])
+        elif unicodedata.combining(ch):
+            # i + half ring / comma above is ꞽ; i̯, u̯ (inverted breve) are plain i, w
+            if out and (out[-1].lower(), ch) in _COMBINED:
+                out[-1] = _COMBINED[(out[-1].lower(), ch)]
+        elif ch.isascii():
+            out.append(ch.lower())
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _sanitize_transliteration(query: str) -> str:
+    query = unicode_to_mdc(query.strip())
     query = "".join(c if c in _CASE_SENSITIVE_CHARS else c.lower() for c in query)
     return query.replace("j", "i")
 

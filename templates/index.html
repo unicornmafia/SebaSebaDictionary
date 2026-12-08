@@ -123,7 +123,7 @@
             <div class="search_div">
                 <div class="btn-group">
                     <input type="radio" class="btn-check" name="Type" value="transliteration" id="type-mdc" autocomplete="off" checked onchange="ChangeTextbox(0);">
-                    <label class="btn btn-outline-primary search_config" for="type-mdc"><span class="label-full">Manual De Codage</span><span class="label-short">MdC</span></label>
+                    <label class="btn btn-outline-primary search_config" for="type-mdc" data-bs-toggle="tooltip" data-bs-placement="top" data-bs-title="Manuel de Codage or Unicode"><span class="label-full">Transliteration</span><span class="label-short">Translit</span></label>
 
                     <input type="radio" class="btn-check" name="Type" value="translation" id="type-english" autocomplete="off" onchange="ChangeTextbox(0);">
                     <label class="btn btn-outline-primary search_config" id="translationradio" for="type-english">English</label>
@@ -135,7 +135,7 @@
 
             <div class="search_div">
                 <div class="input-group">
-                    <input type="text" name="Query" class="form-control" placeholder="Search..." id="regular-input" autocapitalize="none" autocorrect="off" spellcheck="false">
+                    <input type="text" name="Query" class="form-control" placeholder="MdC or Unicode, e.g. Htp, ḥtp" id="regular-input" autocapitalize="none" autocorrect="off" spellcheck="false">
                     <select class="js-example-basic-multiple" multiple="multiple" onchange="SelectClick()"></select>
                     <button class="btn btn-outline-dark search-submit" type="submit" value="Submit" aria-label="Search">
                         <i class="fas fa-search"></i>

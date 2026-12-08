@@ -141,5 +141,17 @@ function ChangeTextbox(x) {
             $("#regular-input").show();
             break;
     }
+    // Transliteration accepts Manuel de Codage or Unicode; say so in the box
+    $("#regular-input").attr("placeholder",
+        $("#type-mdc").is(":checked") ? "MdC or Unicode, e.g. Htp, ḥtp" : "Search...");
 }
+
+// "Manuel de Codage or Unicode" tooltip on the Transliteration button
+document.addEventListener("DOMContentLoaded", function () {
+    if (window.bootstrap && bootstrap.Tooltip) {
+        document.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(function (el) {
+            new bootstrap.Tooltip(el);
+        });
+    }
+});
 
