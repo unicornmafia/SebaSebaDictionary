@@ -517,11 +517,25 @@ def _sanitize_keywords(query: str) -> list[str]:
     return [w for w in words if w]
 
 
+# Morpheme separators: "mry" finds mr.y, and "mr.y" or "mr=y" finds mry
+_TRANSLIT_SEPARATORS = ".=,"
+
+
+def _translit_regex(query: str, exact: bool) -> str | None:
+    """Regex matching query in a transliteration, ignoring separators on both sides."""
+    chars = [c for c in query if c not in _TRANSLIT_SEPARATORS]
+    if not chars:
+        return None
+    sep = "[" + re.escape(_TRANSLIT_SEPARATORS) + "]*"
+    body = sep.join(re.escape(c) for c in chars)
+    return f"^{sep}{body}{sep}$" if exact else body
+
+
 def _search_by_transliteration(query: str, exact: bool) -> list:
-    col = entries_collection()
-    if exact:
-        return list(col.find({"Transliteration": query}))
-    return list(col.find({"Transliteration": {"$regex": re.escape(query)}}))
+    pattern = _translit_regex(query, exact)
+    if pattern is None:
+        return []
+    return list(entries_collection().find({"Transliteration": {"$regex": pattern}}))
 
 
 def _search_by_gardiner(query: str, exact: bool) -> list:
@@ -568,7 +582,8 @@ def _search_all(query: str, exact: bool, sources: list[int] | None = None) -> li
     if exact:
         sign_translit = list(
             col.find(
-                {"$or": [{"Transliteration": query}, {"GardinerSigns": query}]}
+                {"$or": [{"Transliteration": {"$regex": _translit_regex(query, True) or "^$"}},
+                         {"GardinerSigns": query}]}
             )
         )
     else:
@@ -576,7 +591,7 @@ def _search_all(query: str, exact: bool, sources: list[int] | None = None) -> li
             col.find(
                 {
                     "$or": [
-                        {"Transliteration": {"$regex": re.escape(query)}},
+                        {"Transliteration": {"$regex": _translit_regex(query, False) or "^$"}},
                         {"GardinerSigns": {"$regex": re.escape(query)}},
                     ]
                 }
