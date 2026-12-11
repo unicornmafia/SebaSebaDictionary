@@ -538,6 +538,130 @@ def _search_by_transliteration(query: str, exact: bool) -> list:
     return list(entries_collection().find({"Transliteration": {"$regex": pattern}}))
 
 
+# ---------------------------------------------------------------------------
+# Searching with Unicode hieroglyphs, e.g. 𓅭𓐴𓏏𓌸𓇋𓐱𓇋𓐰𓏏
+#
+# Signs are matched on their Gardiner codes alone, ignoring the format
+# controls, so the query finds every spelling with those signs in that order.
+# The results are then ordered by how closely each entry's grouping (from its
+# MdC) matches the query's: the vertical joiner is MdC ':', the horizontal
+# joiner '*', and the insertion/overlay controls '&'.
+# ---------------------------------------------------------------------------
+
+_HIERO_RE = re.compile(r"[\U00013000-\U0001345F\U00013460-\U000143FF]")
+_HIERO_NAME_RE = re.compile(r"^EGYPTIAN HIEROGLYPH (AA|[A-Z])0*(\d+)([A-Z]*)$")
+_JOINERS = {"\U00013430": ":", "\U00013431": "*"}
+# Insert at top/bottom start/end, overlay middle, insert at middle/top/bottom
+_INSERTS = set("\U00013432\U00013433\U00013434\U00013435\U00013436\U00013439\U0001343A\U0001343B")
+_UNICODE_TO_CODE = {ch: code.upper() for code, ch in UNICODE_SIGNS.items()}
+
+
+def has_hieroglyphs(text: str) -> bool:
+    return bool(_HIERO_RE.search(text or ""))
+
+
+def _hieroglyph_code(ch: str) -> str | None:
+    """'𓅭' -> 'G39', '𓇋' -> 'M17', in the DB's GardinerSigns spelling. None for
+    format controls and anything else that isn't a sign."""
+    m = _HIERO_NAME_RE.match(unicodedata.name(ch, ""))
+    if m:
+        series, num, suffix = m.groups()
+        return f"{series}{num}{suffix}"
+    return _UNICODE_TO_CODE.get(ch)
+
+
+def parse_unicode_hieroglyphs(text: str) -> tuple[list[str], list[str]]:
+    """Signs and the operator before each sign after the first:
+    '𓇋𓐱𓇋𓐰𓏏' -> (['M17', 'M17', 'X1'], ['*', ':'])."""
+    signs, ops, op = [], [], "-"
+    for ch in unicodedata.normalize("NFC", text):
+        code = _hieroglyph_code(ch)
+        if code:
+            if signs:
+                ops.append(op)
+            signs.append(code)
+            op = "-"
+        elif ch in _JOINERS:
+            op = _JOINERS[ch]
+        elif ch in _INSERTS:
+            op = "&"
+        # Other controls (segments, blanks, damage, mirroring) don't change grouping
+    return signs, ops
+
+
+_MDC_STRUCT_RE = re.compile(r"[A-Za-z]+\d+[A-Za-z]*|[-:*&]")
+
+
+def _entry_ops(gardiner_signs: str) -> list[str] | None:
+    """Operators between an entry's signs, from its MdC spelling; None when
+    there is no MdC to go by. A few MdC spellings don't list exactly the
+    entry's signs, so the two are aligned and joins between signs that aren't
+    next to each other in the MdC count as '-'."""
+    entry_signs = gardiner_signs.upper().split()
+    mdc = GARDINER_TO_MDC.get(" ".join(entry_signs))
+    if not mdc:
+        return None
+    mdc_signs, mdc_ops, op = [], [], None
+    for part in _MDC_STRUCT_RE.findall(mdc):
+        if part in "-:*&":
+            op = part
+            continue
+        sign = _normalize_gardiner_token(part)
+        if sign:
+            if mdc_signs:
+                mdc_ops.append(op or "-")
+            mdc_signs.append(sign.upper())
+            op = None
+    if mdc_signs == entry_signs:
+        return mdc_ops
+    # Left to right: each entry sign takes the next equal sign in the MdC
+    to_mdc, pos = {}, 0
+    for k, sign in enumerate(entry_signs):
+        for m in range(pos, len(mdc_signs)):
+            if mdc_signs[m] == sign:
+                to_mdc[k], pos = m, m + 1
+                break
+    ops = []
+    for k in range(1, len(entry_signs)):
+        prev, cur = to_mdc.get(k - 1), to_mdc.get(k)
+        ops.append(mdc_ops[cur - 1] if prev is not None and cur == prev + 1 else "-")
+    return ops
+
+
+def _layout_distance(query_ops: list[str], entry_signs: list[str], entry_ops: list[str] | None,
+                     start: int) -> int:
+    """How many of the query's joins differ from the entry's at the place the
+    query's signs occur. An entry without MdC counts as all '-'."""
+    diff = 0
+    for i, op in enumerate(query_ops):
+        theirs = entry_ops[start + i] if entry_ops else "-"
+        diff += op != theirs
+    return diff
+
+
+def _search_by_unicode_hieroglyphs(query: str, exact: bool) -> list:
+    signs, ops = parse_unicode_hieroglyphs(query)
+    if not signs:
+        return []
+    target = " ".join(signs)
+    if exact:
+        found = list(entries_collection().find({"GardinerSigns": target}))
+    else:
+        found = list(entries_collection().find(
+            {"GardinerSigns": {"$regex": r"(^| )" + re.escape(target) + r"( |$)"}}))
+
+    def _key(entry):
+        entry_signs = (entry.get("GardinerSigns") or "").split()
+        # Where the query's signs start in the entry (first occurrence)
+        start = next((i for i in range(len(entry_signs) - len(signs) + 1)
+                      if entry_signs[i:i + len(signs)] == signs), 0)
+        return (_layout_distance(ops, entry_signs, _entry_ops(entry.get("GardinerSigns") or ""), start),
+                len(entry_signs) - len(signs),
+                _source_sort_key(entry))
+
+    return sorted(found, key=_key)
+
+
 def _search_by_gardiner(query: str, exact: bool) -> list:
     col = entries_collection()
     if exact:
@@ -605,16 +729,18 @@ def _search_all(query: str, exact: bool, sources: list[int] | None = None) -> li
     return _sort_results(sign_translit) + _sort_by_english(translation_results, query, sources)
 
 
-def _sort_results(results: list) -> list:
-    def _key(entry):
-        unique_sources = set()
-        for t in entry.get("Translations", []):
-            for m in t.get("TranslationMetadata", []):
-                unique_sources.add(m.get("DictionaryName"))
-        has_faulkner = 4 in unique_sources
-        return (not has_faulkner, -len(unique_sources), entry.get("Transliteration", ""), entry.get("GardinerSigns", ""))
+def _source_sort_key(entry):
+    """Default order: Faulkner entries first, then by number of sources."""
+    unique_sources = set()
+    for t in entry.get("Translations", []):
+        for m in t.get("TranslationMetadata", []):
+            unique_sources.add(m.get("DictionaryName"))
+    has_faulkner = 4 in unique_sources
+    return (not has_faulkner, -len(unique_sources), entry.get("Transliteration", ""), entry.get("GardinerSigns", ""))
 
-    return sorted(results, key=_key)
+
+def _sort_results(results: list) -> list:
+    return sorted(results, key=_source_sort_key)
 
 
 # Words skipped at the start of a translation, so "to say" and "the house"
@@ -695,7 +821,10 @@ def _filter_by_sources(results: list, sources: list[int]) -> list:
 
 def conduct_search(search_type: str, query: str, sign_query: str, exact: bool,
                    selected_sources: list[int] | None = None) -> list:
-    if search_type == "transliteration":
+    if search_type != "gardiner" and has_hieroglyphs(query):
+        # Unicode hieroglyphs typed or pasted into the search box
+        results = _search_by_unicode_hieroglyphs(query, exact)
+    elif search_type == "transliteration":
         query = _sanitize_transliteration(query)
         results = _sort_results(_search_by_transliteration(query, exact))
     elif search_type == "translation":
